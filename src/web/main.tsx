@@ -21,8 +21,8 @@ function Failure(props: { error: unknown }) {
         <p>
           The session ended or the browser did not keep the session cookie. Reload the page. On this
           computer, open the app at <code>http://127.0.0.1</code> or <code>http://localhost</code>.
-          Tested in Chrome; WebKit (the engine of Safari) does not keep the cookie on loopback HTTP,
-          so the local server does not start there. Firefox is untested.
+          Tested in Chrome and Firefox; WebKit (the engine of Safari) does not keep the cookie on
+          loopback HTTP, so the page cannot load from the local server there.
         </p>
       ) : (
         <p>{props.error instanceof Error ? props.error.message : String(props.error)}</p>
