@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { createRule, setManualClassification } from "../src/server/domain/classification.ts";
+import {
+  createRule,
+  setManualClassification,
+  validateLines,
+} from "../src/server/domain/classification.ts";
 import { type Ctx, fixedClock } from "../src/server/domain/context.ts";
 import { addDays, monthEnd } from "../src/server/domain/dates.ts";
 import { AppError } from "../src/server/domain/errors.ts";
@@ -64,7 +68,7 @@ describe("CSV import edge cases", () => {
     const ctx = freshCtx();
     const accountId = idOf(ctx.db, "accounts", "vellumfield-card");
     const excelCsv =
-      '\uFEFFdate,description,amount,category,reference\r\n2026-11-01,"BORAGEFIELD, INC",-42.50,Groceries,EX-1\r\n2026-11-01,"BORAGEFIELD, INC",-42.50,Groceries,EX-1\r\n';
+      '\uFEFF"date","description","amount","category","reference"\r\n2026-11-01,"BORAGEFIELD, INC",-42.50,Groceries,EX-1\r\n2026-11-01,"BORAGEFIELD, INC",-42.50,Groceries,EX-1\r\n';
     const first = importStatement(ctx, {
       accountId,
       sourceName: "excel.csv",
@@ -73,8 +77,11 @@ describe("CSV import edge cases", () => {
     expect(first.insertedCount).toBe(2);
     expect(first.warnings).toBeUndefined();
 
-    // Importing the same rows without BOM and with LF line endings adds nothing.
-    const plainCsv = excelCsv.slice(1).replaceAll("\r\n", "\n");
+    // Importing the same rows without BOM, with LF endings, and with different description casing adds nothing.
+    const plainCsv = excelCsv
+      .slice(1)
+      .replaceAll("\r\n", "\n")
+      .replaceAll("BORAGEFIELD, INC", "boragefield, inc");
     const second = importStatement(ctx, {
       accountId,
       sourceName: "plain.csv",
@@ -89,6 +96,38 @@ describe("CSV import edge cases", () => {
       AppError,
     );
     expect(count(ctx.db, "SELECT COUNT(*) AS n FROM transactions")).toBe(2);
+  });
+
+  test("validateLines rejects unbalanced splits before writeSnapshot", () => {
+    const ctx = freshCtx();
+    const accountId = idOf(ctx.db, "accounts", "vellumfield-card");
+    importStatement(ctx, {
+      accountId,
+      sourceName: "split.csv",
+      csv: csv([["2026-11-01", "SHOP", "-10.00", "Shopping"]]),
+    });
+    const txn = ctx.db
+      .query<Parameters<typeof validateLines>[1], []>("SELECT * FROM transactions LIMIT 1")
+      .get();
+    if (!txn) throw new Error("missing txn");
+    expect(() =>
+      validateLines(ctx.db, txn, [
+        {
+          amountCents: -600,
+          scope: "personal",
+          categoryId: idOf(ctx.db, "categories", "shopping"),
+          projectId: null,
+          serviceId: null,
+        },
+        {
+          amountCents: -399,
+          scope: "personal",
+          categoryId: idOf(ctx.db, "categories", "shopping"),
+          projectId: null,
+          serviceId: null,
+        },
+      ]),
+    ).toThrow(/classification is invalid/);
   });
 
   test("empty, BOM-only, whitespace-only and header-only files are refused", () => {
