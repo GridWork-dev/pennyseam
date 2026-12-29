@@ -3,6 +3,9 @@ import { APP } from "../../shared/brand.ts";
 import { MAX_ABS_CENTS } from "../../shared/money.ts";
 import { isIsoDate, isIsoMonth } from "../domain/dates.ts";
 
+// Avoid Zod's `new Function("")` probe, which triggers a CSP eval error in Firefox.
+z.config({ jitless: true });
+
 /** Request validation. Every object is strict; every string is trimmed and bounded. */
 
 const id = z.number().int().min(1).max(2_147_483_647);

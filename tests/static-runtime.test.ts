@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import initSqlJs from "sql.js";
+import { z } from "zod";
 import { createApiRouter } from "../src/server/api/router.ts";
+import { dashboardQuery } from "../src/server/api/schemas.ts";
 import { migrate } from "../src/server/db/ddl.ts";
 import { fixedClock } from "../src/server/domain/context.ts";
 import { dashboard, devSpendSummary } from "../src/server/domain/reports.ts";
@@ -60,5 +62,10 @@ describe("browser SQLite-WASM adapter", () => {
     } finally {
       wasmDb.close();
     }
+  });
+
+  test("disables Zod JIT compilation so strict CSP never triggers eval/Function", () => {
+    expect(z.config().jitless).toBe(true);
+    expect(dashboardQuery.safeParse({ scope: "combined" }).success).toBe(true);
   });
 });
