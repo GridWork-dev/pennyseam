@@ -241,11 +241,34 @@ function review(
 }
 
 /**
+ * Binds an import confirmation to the target account, the exact CSV file, the
+ * exact stored row keys on touched days, and the exact candidate new row keys.
+ */
+function confirmationToken(
+  accountId: number,
+  contentSha256: string,
+  freshKeys: readonly string[],
+  storedKeys: readonly string[],
+): string {
+  return sha256Hex(
+    JSON.stringify({
+      v: 1,
+      accountId,
+      file: contentSha256,
+      fresh: [...freshKeys].sort(),
+      stored: [...storedKeys].sort(),
+    }),
+  );
+}
+
+/**
  * Stores a statement CSV by whole days, all or nothing. A day is safe to add to
  * when the file holds every row already stored for it. If any day fails that,
- * nothing is written and the caller gets a question. `addMissingRows` is the
- * question the user said yes to: rows are added only if it still is the same.
- * Stored rows that the file lacks are kept, and the result names their days.
+ * nothing is written and the caller gets a preview with a `confirmToken` bound
+ * to the account, file and exact candidate row keys. Re-submitting with that
+ * token writes rows only if the recomputed token still matches inside the same
+ * transaction. Stored rows that the file lacks are kept, and the result names
+ * their days.
  */
 export function importStatement(
   ctx: Ctx,
@@ -253,7 +276,7 @@ export function importStatement(
     accountId: number;
     sourceName: string;
     csv: string;
-    addMissingRows?: readonly string[] | undefined;
+    confirmToken?: string | undefined;
   },
 ): ImportResult {
   const { db } = ctx;
@@ -264,85 +287,101 @@ export function importStatement(
   const parsed = parseStatement(input.csv, { maxDate });
   const rows = withKeys(parsed.rows);
   const rowCount = rows.length + parsed.skippedZero;
+  const contentSha256 = sha256Hex(input.csv);
   const warnings = /[\r\n]$/.test(input.csv)
     ? []
     : ["File did not end with a newline; check the last row in case the export was truncated."];
-  return db.transaction(() => {
-    const fileKeys = new Set(rows.map((r) => r.key));
-    const stored = db
-      .query<{ key: string; postedOn: string }, [number]>(
-        "SELECT source_key AS key, posted_on AS postedOn FROM transactions WHERE account_id = ?1",
-      )
-      .all(input.accountId)
-      .filter((s) => parsed.days.has(s.postedOn));
-    const storedKeys = new Set(stored.map((s) => s.key));
-    const fresh = rows.filter((r) => !storedKeys.has(r.key));
-    const notInFile = stored.filter((s) => !fileKeys.has(s.key));
-    const { inDoubt, lines } = review(stored, notInFile, fresh);
-    const answer = input.addMissingRows;
-    if ((inDoubt || answer) && answer?.join("\n") !== lines.join("\n")) {
-      throw new AppError(
-        409,
-        "conflict",
-        inDoubt
-          ? "Some days do not match the rows already stored. A file should hold whole days: cancel and export those days again, or add only the rows that are not there yet."
-          : "The stored rows have changed since the question. Check the new number, then add the rows or cancel.",
-        lines,
-      );
-    }
-    if (notInFile.length > 0) {
-      const days = [...new Set(notInFile.map((r) => r.postedOn))].sort();
-      warnings.push(
-        `This file does not have ${n(notInFile.length, "stored row")} of these days: ${firstDays(days, 5).join(", ")}. Nothing was removed, so the totals still count them.`,
-      );
-    }
-
-    const at = ctx.now();
-    const batch = db
-      .query<{ id: number }, [number, string, string, string, number, number, number]>(
-        `INSERT INTO import_batches (account_id, source_name, content_sha256, imported_at, row_count, inserted_count, duplicate_count)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id`,
-      )
-      .get(
+  return db
+    .transaction(() => {
+      const fileKeys = new Set(rows.map((r) => r.key));
+      const stored = db
+        .query<{ key: string; postedOn: string }, [number]>(
+          "SELECT source_key AS key, posted_on AS postedOn FROM transactions WHERE account_id = ?1",
+        )
+        .all(input.accountId)
+        .filter((s) => parsed.days.has(s.postedOn));
+      const storedKeys = new Set(stored.map((s) => s.key));
+      const fresh = rows.filter((r) => !storedKeys.has(r.key));
+      const notInFile = stored.filter((s) => !fileKeys.has(s.key));
+      const { inDoubt, lines } = review(stored, notInFile, fresh);
+      const expectedToken = confirmationToken(
         input.accountId,
-        input.sourceName,
-        sha256Hex(input.csv),
-        at,
-        rowCount,
-        fresh.length,
-        rows.length - fresh.length,
+        contentSha256,
+        fresh.map((r) => r.key),
+        stored.map((s) => s.key),
       );
-    if (!batch) throw new Error("import batch insert failed");
-    const insert = db.query<TxnRow, (string | number | null)[]>(
-      `INSERT INTO transactions (account_id, source_key, posted_on, amount_cents, description, merchant_key, bank_category, external_ref, original_json, import_batch_id, created_at)
+      if (input.confirmToken !== undefined) {
+        if (!inDoubt || input.confirmToken !== expectedToken) {
+          throw new AppError(
+            409,
+            "conflict",
+            "The data changed since this preview. Look again.",
+            lines,
+          );
+        }
+      } else if (inDoubt) {
+        throw new AppError(
+          409,
+          "conflict",
+          "Some days do not match the rows already stored. A file should hold whole days: cancel and export those days again, or add only the rows that are not there yet.",
+          lines,
+          expectedToken,
+        );
+      }
+      if (notInFile.length > 0) {
+        const days = [...new Set(notInFile.map((r) => r.postedOn))].sort();
+        warnings.push(
+          `This file does not have ${n(notInFile.length, "stored row")} of these days: ${firstDays(days, 5).join(", ")}. Nothing was removed, so the totals still count them.`,
+        );
+      }
+
+      const at = ctx.now();
+      const batch = db
+        .query<{ id: number }, [number, string, string, string, number, number, number]>(
+          `INSERT INTO import_batches (account_id, source_name, content_sha256, imported_at, row_count, inserted_count, duplicate_count)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id`,
+        )
+        .get(
+          input.accountId,
+          input.sourceName,
+          contentSha256,
+          at,
+          rowCount,
+          fresh.length,
+          rows.length - fresh.length,
+        );
+      if (!batch) throw new Error("import batch insert failed");
+      const insert = db.query<TxnRow, (string | number | null)[]>(
+        `INSERT INTO transactions (account_id, source_key, posted_on, amount_cents, description, merchant_key, bank_category, external_ref, original_json, import_batch_id, created_at)
        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
        RETURNING *`,
-    );
-    for (const r of fresh) {
-      const txn = insert.get(
-        input.accountId,
-        r.key,
-        r.postedOn,
-        r.amountCents,
-        r.description,
-        merchantKey(r.description),
-        r.bankCategory,
-        r.externalRef,
-        JSON.stringify(r.original),
-        batch.id,
-        at,
       );
-      if (!txn) throw new Error("transaction insert failed");
-      classifyNew(ctx, txn);
-    }
-    return {
-      batchId: batch.id,
-      rowCount,
-      insertedCount: fresh.length,
-      duplicateCount: rows.length - fresh.length,
-      skippedZeroCount: parsed.skippedZero,
-      alertsCreated: fresh.length > 0 ? detectSubscriptions(ctx) : 0,
-      ...(warnings.length > 0 ? { warnings } : {}),
-    };
-  })();
+      for (const r of fresh) {
+        const txn = insert.get(
+          input.accountId,
+          r.key,
+          r.postedOn,
+          r.amountCents,
+          r.description,
+          merchantKey(r.description),
+          r.bankCategory,
+          r.externalRef,
+          JSON.stringify(r.original),
+          batch.id,
+          at,
+        );
+        if (!txn) throw new Error("transaction insert failed");
+        classifyNew(ctx, txn);
+      }
+      return {
+        batchId: batch.id,
+        rowCount,
+        insertedCount: fresh.length,
+        duplicateCount: rows.length - fresh.length,
+        skippedZeroCount: parsed.skippedZero,
+        alertsCreated: fresh.length > 0 ? detectSubscriptions(ctx) : 0,
+        ...(warnings.length > 0 ? { warnings } : {}),
+      };
+    })
+    .immediate();
 }

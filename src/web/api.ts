@@ -11,6 +11,7 @@ export class ApiError extends Error {
     readonly status: number,
     message: string,
     readonly details: string[] = [],
+    readonly confirmToken?: string,
   ) {
     super(message);
     this.name = "ApiError";
@@ -56,7 +57,7 @@ async function fetchWithTimeout(
 }
 
 interface ErrorBody {
-  error?: { message?: string; details?: string[] };
+  error?: { message?: string; details?: string[]; confirmToken?: string };
 }
 
 async function handle<T>(res: Response): Promise<T> {
@@ -67,6 +68,7 @@ async function handle<T>(res: Response): Promise<T> {
       res.status,
       err?.message ?? `Request failed (${res.status})`,
       err?.details ?? [],
+      err?.confirmToken,
     );
   }
   return body as T;

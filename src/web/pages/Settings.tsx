@@ -458,8 +458,8 @@ function ImportCard(): ReactNode {
   const [file, setFile] = useState<File | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
 
-  /** `addMissingRows` is the question the user just answered with yes. */
-  const submit = (addMissingRows?: string[]): Promise<void> =>
+  /** `confirmToken` binds approval to the account, file and exact candidate rows shown. */
+  const submit = (confirmToken?: string): Promise<void> =>
     act.run(async () => {
       setResult(null);
       if (!file) return;
@@ -477,13 +477,13 @@ function ImportCard(): ReactNode {
           accountId: Number(accountId),
           sourceName: file.name.replace(/[^\w .()-]/g, "_").slice(0, 120) || "upload.csv",
           csv,
-          addMissingRows,
+          ...(confirmToken ? { confirmToken } : {}),
         }),
       );
       await reloadMeta();
     });
 
-  const question = act.error?.status === 409 ? act.error.details : null;
+  const confirmToken = act.error?.status === 409 ? act.error.confirmToken : undefined;
   return (
     <Card title="Import a statement (CSV)">
       <p className="muted small">
@@ -529,14 +529,14 @@ function ImportCard(): ReactNode {
         </button>
       </form>
       {act.error && <ErrorNote message={act.error.message} details={act.error.details} />}
-      {question && (
+      {confirmToken && (
         <>
           <p className="muted small">
             If the bank only changed the text or the reference of a payment, adding it counts it
             twice.
           </p>
           <div className="row-gap">
-            <button type="button" className="btn primary" onClick={() => void submit(question)}>
+            <button type="button" className="btn primary" onClick={() => void submit(confirmToken)}>
               Add the rows that are not there yet
             </button>
             <button type="button" className="btn ghost" onClick={act.clearError}>

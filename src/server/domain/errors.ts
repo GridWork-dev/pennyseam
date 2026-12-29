@@ -16,6 +16,7 @@ export class AppError extends Error {
     readonly code: ErrorCode,
     message: string,
     readonly details?: readonly string[],
+    readonly confirmToken?: string,
   ) {
     super(message);
     this.name = "AppError";

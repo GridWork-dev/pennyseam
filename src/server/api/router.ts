@@ -305,7 +305,13 @@ export function createApiRouter(ctx: Ctx): ApiRouter {
           return importStatement(ctx, parse(importBody, await rc.readBody(MAX_IMPORT_BODY)));
         } catch (e) {
           if (!(e instanceof AppError)) throw e;
-          throw new AppError(e.status, e.code, `${NOTHING_IMPORTED} ${e.message}`, e.details);
+          throw new AppError(
+            e.status,
+            e.code,
+            `${NOTHING_IMPORTED} ${e.message}`,
+            e.details,
+            e.confirmToken,
+          );
         }
       },
     },

@@ -119,7 +119,9 @@ export async function installStaticRuntime(wasmUrl = "./sql-wasm.wasm"): Promise
         csrfToken: "in-tab",
       });
     } catch (e) {
-      if (e instanceof AppError) throw new ApiError(e.status, e.message, [...(e.details ?? [])]);
+      if (e instanceof AppError) {
+        throw new ApiError(e.status, e.message, [...(e.details ?? [])], e.confirmToken);
+      }
       throw new ApiError(500, e instanceof Error ? e.message : String(e));
     }
   });

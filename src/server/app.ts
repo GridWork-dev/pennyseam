@@ -32,7 +32,12 @@ function json(status: number, body: unknown, extra?: Record<string, string>): Re
 
 function errorResponse(e: AppError): Response {
   return json(e.status, {
-    error: { code: e.code, message: e.message, ...(e.details ? { details: e.details } : {}) },
+    error: {
+      code: e.code,
+      message: e.message,
+      ...(e.details ? { details: e.details } : {}),
+      ...(e.confirmToken ? { confirmToken: e.confirmToken } : {}),
+    },
   });
 }
 

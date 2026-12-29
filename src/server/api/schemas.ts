@@ -84,7 +84,10 @@ export const importBody = z.strictObject({
   accountId: id,
   sourceName: text(120).regex(/^[\w .()-]+$/, "use letters, digits, spaces, . _ - ( )"),
   csv: z.string().max(4_100_000),
-  addMissingRows: z.array(z.string().max(200)).max(30).optional(),
+  confirmToken: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/, "must be a valid confirmation token")
+    .optional(),
 });
 
 export const alertDismissBody = z.strictObject({ dismissed: z.boolean() });

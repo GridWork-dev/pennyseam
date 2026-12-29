@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { setManualClassification } from "../src/server/domain/classification.ts";
 import { parseCsvWithLines } from "../src/server/domain/csv.ts";
 import { addDays } from "../src/server/domain/dates.ts";
+import { AppError } from "../src/server/domain/errors.ts";
 import { importStatement, parseStatement } from "../src/server/domain/ingest.ts";
 import { merchantKey } from "../src/server/domain/merchant.ts";
 import { dashboard, listTransactions } from "../src/server/domain/reports.ts";
@@ -25,17 +26,22 @@ describe("import edge cases", () => {
     });
     expect(first.insertedCount).toBe(3);
 
+    const batch2Csv = csv([
+      ["2026-11-05", "BARROWSTALL GOODS", "-30.00", "Shopping", "REF-DUP"],
+      ["2026-11-01", "BARROWSTALL GOODS", "-42.00", "Shopping", "REF-DUP"],
+    ]);
+    let token: string | undefined;
+    try {
+      importStatement(ctx, { accountId, sourceName: "batch2.csv", csv: batch2Csv });
+    } catch (e) {
+      if (e instanceof AppError) token = e.confirmToken;
+    }
+    expect(token).toMatch(/^[0-9a-f]{64}$/);
     const second = importStatement(ctx, {
       accountId,
       sourceName: "batch2.csv",
-      csv: csv([
-        ["2026-11-05", "BARROWSTALL GOODS", "-30.00", "Shopping", "REF-DUP"],
-        ["2026-11-01", "BARROWSTALL GOODS", "-42.00", "Shopping", "REF-DUP"],
-      ]),
-      addMissingRows: [
-        "2026-11-01: 1 row stored, 0 of them in this file, 1 row would be new",
-        "The whole file would add 2 rows",
-      ],
+      csv: batch2Csv,
+      confirmToken: token,
     });
     expect(second.insertedCount).toBe(2);
     expect(

@@ -12,22 +12,27 @@ type Row = Parameters<typeof csv>[0][number];
 function ledger() {
   const ctx = freshCtx();
   const accountId = idOf(ctx.db, "accounts", "vellumfield-card");
-  const add = (text: string, addMissingRows?: readonly string[]): number =>
-    importStatement(ctx, { accountId, sourceName: "f.csv", csv: text, addMissingRows })
-      .insertedCount;
+  const add = (text: string, confirmToken?: string): number =>
+    importStatement(ctx, { accountId, sourceName: "f.csv", csv: text, confirmToken }).insertedCount;
   return {
     ctx,
     accountId,
     add,
     /** Imports a file that must be refused and returns what the user is told. */
-    refused: (text: string): { status: number; details: readonly string[] } => {
+    refused: (
+      text: string,
+    ): { status: number; details: readonly string[]; confirmToken?: string } => {
       const before = count(ctx.db, "SELECT COUNT(*) AS n FROM import_batches");
       try {
         add(text);
       } catch (e) {
         if (!(e instanceof AppError)) throw e;
         expect(count(ctx.db, "SELECT COUNT(*) AS n FROM import_batches")).toBe(before);
-        return { status: e.status, details: e.details ?? [] };
+        return {
+          status: e.status,
+          details: e.details ?? [],
+          ...(e.confirmToken ? { confirmToken: e.confirmToken } : {}),
+        };
       }
       throw new Error("the file was accepted");
     },
@@ -81,8 +86,11 @@ describe("importing overlapping files", () => {
         "The whole file would add 2 rows",
       ],
     };
-    expect(book.refused(laterThatDay)).toEqual(question);
-    expect(book.refused(laterThatDay)).toEqual(question);
+    const r1 = book.refused(laterThatDay);
+    const r2 = book.refused(laterThatDay);
+    expect({ status: r1.status, details: r1.details }).toEqual(question);
+    expect(r2).toEqual(r1);
+    expect(r1.confirmToken).toMatch(/^[0-9a-f]{64}$/);
     expect(book.spent()).toBe(725);
 
     // A long list of days is cut, and the user is told how many are left out.
@@ -134,7 +142,7 @@ describe("importing overlapping files", () => {
         shop(DAY, "-4.25", reference, name),
         shop(DAY, "-5.00", "", "LARDERHOOK MART"),
       ]);
-      const { status, details } = book.refused(changed);
+      const { status, details, confirmToken } = book.refused(changed);
       expect([status, ...details]).toEqual([
         409,
         "2026-04-02: 1 row stored, 0 of them in this file, 2 rows would be new",
@@ -142,7 +150,7 @@ describe("importing overlapping files", () => {
       ]);
       expect(book.spent()).toBe(425);
       // Only the user's explicit yes adds the rows, and the same file then adds nothing more.
-      expect(book.add(changed, details)).toBe(2);
+      expect(book.add(changed, confirmToken)).toBe(2);
       expect(book.add(changed)).toBe(0);
       expect(book.spent()).toBe(425 + 925);
     }
@@ -152,24 +160,116 @@ describe("importing overlapping files", () => {
     const book = ledger();
     book.add(csv([shop(DAY, "-4.25"), shop(DAY, "-3.00", "", "MARROWTIN BISTRO")]));
     const part = [shop(DAY, "-4.25"), shop(DAY, "-5.00"), shop("2026-04-03", "-1.00")];
-    const { details } = book.refused(csv(part));
+    const { confirmToken: oldToken } = book.refused(csv(part));
     // Meanwhile another window imports a part of it.
     book.add(csv([shop("2026-04-03", "-1.00")]));
-    expect(() => book.add(csv(part), details)).toThrow("Some days do not match");
+    expect(() => book.add(csv(part), oldToken)).toThrow(
+      "The data changed since this preview. Look again.",
+    );
     expect(book.spent()).toBe(825);
-    expect(book.add(csv(part), book.refused(csv(part)).details)).toBe(1);
+    expect(book.add(csv(part), book.refused(csv(part)).confirmToken)).toBe(1);
     expect(book.spent()).toBe(1325);
 
     // The last day in doubt is settled elsewhere. The old yes still does not count.
     const two = ledger();
     two.add(csv([shop(DAY, "-4.25")]));
     const file = csv([shop(DAY, "-5.00"), shop("2026-04-03", "-6.00")]);
-    const old = two.refused(file).details;
+    const old = two.refused(file).confirmToken;
     two.add(csv([shop(DAY, "-4.25"), shop(DAY, "-5.00")]));
-    expect(() => two.add(file, old)).toThrow("have changed since the question");
+    expect(() => two.add(file, old)).toThrow("The data changed since this preview. Look again.");
     expect(two.spent()).toBe(925);
-    expect(two.add(file, ["The whole file would add 1 row"])).toBe(1);
+    expect(two.add(file)).toBe(1);
     expect(two.spent()).toBe(1525);
+  });
+
+  test("an old preview approval refuses and writes nothing when a second session changes which rows are stored", async () => {
+    const { call, ctx } = testApp(ledger().ctx);
+    const s1 = await login(call);
+    const s2 = await login(call);
+    const acctId = () => idOf(ctx.db, "accounts", "vellumfield-card");
+    const otherAcctId = () => idOf(ctx.db, "accounts", "pebbleknot-wallet");
+    const rowA = shop(DAY, "-1.00", "RA", "SHOP A");
+    const rowB = shop(DAY, "-2.00", "RB", "SHOP B");
+    const rowC = shop(DAY, "-3.00", "RC", "SHOP C");
+    const rowD = shop(DAY, "-4.00", "RD", "SHOP D");
+
+    const post = (
+      auth: { cookie: string; csrf: string },
+      body: Record<string, unknown>,
+    ): Promise<Response> =>
+      call(
+        "/api/imports",
+        mutation(auth, "POST", { accountId: acctId(), sourceName: "f.csv", ...body }),
+      );
+
+    // Session 1 imports A and C, then previews B, C, D (preview covers B and D).
+    expect((await post(s1, { csv: csv([rowA, rowC]) })).status).toBe(200);
+    const previewRes = await post(s1, { csv: csv([rowB, rowC, rowD]) });
+    expect(previewRes.status).toBe(409);
+    const previewJson = (await previewRes.json()) as {
+      error?: { message: string; details?: string[]; confirmToken?: string };
+    };
+    const oldToken = previewJson.error?.confirmToken;
+    expect(oldToken).toMatch(/^[0-9a-f]{64}$/);
+
+    // Reusing the token on another account or another file with identical counts is also refused.
+    expect((await post(s1, { accountId: otherAcctId(), csv: csv([rowA, rowC]) })).status).toBe(200);
+    const wrongAcctRes = await post(s1, {
+      accountId: otherAcctId(),
+      csv: csv([rowB, rowC, rowD]),
+      confirmToken: oldToken,
+    });
+    expect(wrongAcctRes.status).toBe(409);
+    expect(((await wrongAcctRes.json()) as { error?: { message: string } }).error?.message).toBe(
+      "Nothing from this file was imported. The data changed since this preview. Look again.",
+    );
+
+    const otherFileRes = await post(s1, {
+      csv: csv([rowB, rowC, shop(DAY, "-9.00", "RE", "SHOP E")]),
+      confirmToken: oldToken,
+    });
+    expect(otherFileRes.status).toBe(409);
+    expect(((await otherFileRes.json()) as { error?: { message: string } }).error?.message).toBe(
+      "Nothing from this file was imported. The data changed since this preview. Look again.",
+    );
+
+    // Session 2 resets the demo and imports A and D instead.
+    expect(
+      (await call("/api/demo/reset", mutation(s2, "POST", { confirm: "reset-demo-data" }))).status,
+    ).toBe(200);
+    expect((await post(s2, { csv: csv([rowA, rowD]) })).status).toBe(200);
+    const dayCount = () =>
+      count(
+        ctx.db,
+        "SELECT COUNT(*) AS n FROM transactions WHERE account_id = ?1 AND posted_on = ?2",
+        acctId(),
+        DAY,
+      );
+    expect(dayCount()).toBe(2);
+
+    // Session 1 replays the old approval: must be refused and write nothing.
+    const staleRes = await post(s1, { csv: csv([rowB, rowC, rowD]), confirmToken: oldToken });
+    expect(staleRes.status).toBe(409);
+    const staleJson = (await staleRes.json()) as {
+      error?: { message: string; confirmToken?: string };
+    };
+    expect(staleJson.error?.message).toBe(
+      "Nothing from this file was imported. The data changed since this preview. Look again.",
+    );
+    expect(staleJson.error?.confirmToken).toBeUndefined();
+    expect(dayCount()).toBe(2);
+
+    // Previewing fresh now returns a new token bound to {B, C}, which succeeds.
+    const freshPreview = await post(s1, { csv: csv([rowB, rowC, rowD]) });
+    expect(freshPreview.status).toBe(409);
+    const freshToken = ((await freshPreview.json()) as { error?: { confirmToken?: string } }).error
+      ?.confirmToken;
+    expect(freshToken).toMatch(/^[0-9a-f]{64}$/);
+    expect(freshToken).not.toBe(oldToken);
+    expect(
+      (await post(s1, { csv: csv([rowB, rowC, rowD]), confirmToken: freshToken })).status,
+    ).toBe(200);
+    expect(dayCount()).toBe(4);
   });
 
   test("known limits: look-alikes in two part-day files count once, a payment moved off its day counts twice", () => {
@@ -329,8 +429,12 @@ describe("refused files", () => {
         "/api/imports",
         mutation(auth, "POST", { accountId, sourceName: "f.csv", ...body }),
       );
-      const json = (await res.json()) as { error?: { message: string } };
-      return { status: res.status, message: json.error?.message ?? "" };
+      const json = (await res.json()) as { error?: { message: string; confirmToken?: string } };
+      return {
+        status: res.status,
+        message: json.error?.message ?? "",
+        confirmToken: json.error?.confirmToken,
+      };
     };
     const header = "date,description,amount";
     expect((await send({ csv: `${header}\n${DAY},STORED,-1.00\n` })).status).toBe(200);
@@ -359,21 +463,24 @@ describe("refused files", () => {
     expect((await send({ accountId: 99, csv: `${header}\n` })).message).toMatch(
       /^Nothing .*Choose/,
     );
+    expect((await send({ csv: `${header}\n${DAY},SHOP,-1.00\n`, confirmToken: true })).status).toBe(
+      400,
+    );
     expect(
-      (await send({ csv: `${header}\n${DAY},SHOP,-1.00\n`, addMissingRows: true })).status,
+      (await send({ csv: `${header}\n${DAY},SHOP,-1.00\n`, confirmToken: "yes" })).status,
     ).toBe(400);
     expect(
-      (await send({ csv: `${header}\n${DAY},SHOP,-1.00\n`, addMissingRows: ["yes"] })).status,
+      (await send({ csv: `${header}\n${DAY},SHOP,-1.00\n`, confirmToken: "0".repeat(64) })).status,
     ).toBe(409);
     expect(count(ctx.db, "SELECT COUNT(*) AS n FROM transactions")).toBe(1);
+    const preview = await send({ csv: `${header}\n${DAY},SHOP,-1.00\n` });
+    expect(preview.status).toBe(409);
+    expect(preview.confirmToken).toMatch(/^[0-9a-f]{64}$/);
     expect(
       (
         await send({
           csv: `${header}\n${DAY},SHOP,-1.00\n`,
-          addMissingRows: [
-            "2026-04-02: 1 row stored, 0 of them in this file, 1 row would be new",
-            "The whole file would add 1 row",
-          ],
+          confirmToken: preview.confirmToken,
         })
       ).status,
     ).toBe(200);
