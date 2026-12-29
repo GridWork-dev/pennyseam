@@ -1,4 +1,5 @@
 import type { Server } from "bun";
+import { MAX_IMPORT_BODY } from "./api/router.ts";
 import { createApp } from "./app.ts";
 import { buildWebAssets } from "./assets.ts";
 import type { Ctx } from "./domain/context.ts";
@@ -23,7 +24,7 @@ export async function startServer(opts: {
   const server = Bun.serve({
     hostname: LOOPBACK,
     port: opts.port,
-    maxRequestBodySize: 2_200_000,
+    maxRequestBodySize: MAX_IMPORT_BODY,
     fetch: app.fetch,
   });
   boundPort = server.port ?? opts.port;
