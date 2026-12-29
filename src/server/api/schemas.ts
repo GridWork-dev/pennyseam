@@ -83,7 +83,7 @@ export const accountPatchBody = z.strictObject({
 export const importBody = z.strictObject({
   accountId: id,
   sourceName: text(120).regex(/^[\w .()-]+$/, "use letters, digits, spaces, . _ - ( )"),
-  csv: z.string().max(2_000_000),
+  csv: z.string().max(4_100_000),
   addMissingRows: z.array(z.string().max(200)).max(30).optional(),
 });
 

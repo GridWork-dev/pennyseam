@@ -11,8 +11,10 @@ import { getAccount } from "./reference.ts";
 import { detectSubscriptions } from "./subscriptions.ts";
 
 export const MAX_IMPORT_ROWS = 5000;
+export const MAX_IMPORT_BYTES = 2_000_000;
 const CSV_LIMITS = { rows: MAX_IMPORT_ROWS + 2, columns: 64, field: 1024 } as const;
 const TOO_LARGE = `A file may hold at most ${MAX_IMPORT_ROWS} rows, ${CSV_LIMITS.columns} columns and ${CSV_LIMITS.field}-character fields. Split it into smaller files of whole days.`;
+const TOO_LARGE_BYTES = "It is larger than 2 MB. Split it into smaller files of whole days.";
 const REQUIRED = ["date", "description", "amount"];
 // biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting control characters is the point
 const CONTROL = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f]/;
@@ -55,6 +57,9 @@ export function parseStatement(
   csv: string,
   opts?: { maxDate?: string },
 ): { rows: ParsedRow[]; skippedZero: number; days: Set<string> } {
+  if (new TextEncoder().encode(csv).byteLength > MAX_IMPORT_BYTES) {
+    throw new AppError(413, "payload_too_large", TOO_LARGE_BYTES);
+  }
   if (csv.includes("\uFFFD")) {
     throw invalid("The file is not valid UTF-8. Save it as UTF-8 CSV and try again.");
   }

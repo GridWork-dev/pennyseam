@@ -67,6 +67,63 @@ describe("server binding", () => {
     const json = (await res.json()) as { insertedCount: number };
     expect(json.insertedCount).toBe(1960);
   });
+
+  test("enforces the 2,000,000 UTF-8 byte CSV limit on multi-byte letters and keeps the 4,100,000-byte wire cap", async () => {
+    const server = await started;
+    const base = `http://127.0.0.1:${server.port}`;
+    const page = await fetch(`${base}/`);
+    const cookie = (page.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const { csrfToken } = (await (
+      await fetch(`${base}/api/session`, { headers: { cookie } })
+    ).json()) as { csrfToken: string };
+    const accountId =
+      db.query<{ id: number }, []>("SELECT id FROM accounts WHERE slug = 'pebbleknot-wallet'").get()
+        ?.id ?? 0;
+    const post = (csvText: string) =>
+      fetch(`${base}/api/imports`, {
+        method: "POST",
+        headers: {
+          cookie,
+          origin: base,
+          "content-type": "application/json",
+          "x-csrf-token": csrfToken,
+        },
+        body: JSON.stringify({ accountId, sourceName: "utf8.csv", csv: csvText }),
+      });
+
+    // Build a CSV of 2-byte (é) and 3-byte (漢) letters whose code-unit length is under 900k.
+    const header = "date,description,amount,note\n";
+    const row = `2026-04-03,UTF8 SHOP,-1.00,${"é漢".repeat(400)}\n`;
+    const bodyRows = row.repeat(986);
+    const prefix = `${header}${bodyRows}2026-04-03,UTF8 SHOP,-1.00,`;
+    const padLen = 2_000_000 - Buffer.byteLength(`${prefix}\n`, "utf8");
+    const exactCsv = `${prefix}${"a".repeat(padLen)}\n`;
+    const overCsv = `${prefix}${"a".repeat(padLen + 1)}\n`;
+    expect(exactCsv.length).toBeLessThan(1_000_000);
+    expect(Buffer.byteLength(exactCsv, "utf8")).toBe(2_000_000);
+    expect(Buffer.byteLength(overCsv, "utf8")).toBe(2_000_001);
+
+    const overRes = await post(overCsv);
+    expect(overRes.status).toBe(413);
+    const overJson = (await overRes.json()) as { error?: { message: string } };
+    expect(overJson.error?.message).toBe(
+      "Nothing from this file was imported. It is larger than 2 MB. Split it into smaller files of whole days.",
+    );
+
+    const okRes = await post(exactCsv);
+    expect(okRes.status).toBe(200);
+    expect(((await okRes.json()) as { insertedCount: number }).insertedCount).toBe(987);
+
+    // A 2,000,001-byte ASCII CSV also gets the same 413 guidance (within the 4,100,000-byte wire cap).
+    const asciiRow = `2026-04-04,ASCII,-1.00,${"x".repeat(977)}\n`;
+    const asciiOver = `${header}${asciiRow.repeat(2000)}2026-04-04,ASCII,-1.00,${"x".repeat(500)}\n`;
+    expect(Buffer.byteLength(asciiOver, "utf8")).toBeGreaterThan(2_000_000);
+    const asciiRes = await post(asciiOver);
+    expect(asciiRes.status).toBe(413);
+    expect(((await asciiRes.json()) as { error?: { message: string } }).error?.message).toBe(
+      "Nothing from this file was imported. It is larger than 2 MB. Split it into smaller files of whole days.",
+    );
+  });
 });
 
 describe("config", () => {
