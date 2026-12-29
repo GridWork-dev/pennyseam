@@ -23,9 +23,13 @@ describe("format helpers", () => {
   test("parseDollars accepts what people type, including .50", () => {
     expect(parseDollars(".50")).toBe(50);
     expect(parseDollars("$1,234.5")).toBe(123450);
+    expect(parseDollars("$1,234,567.89")).toBe(123456789);
     expect(parseDollars("-0.07")).toBe(-7);
     expect(parseDollars("12.")).toBe(1200);
-    for (const bad of [".", "", "1.234", "abc", "1e3"]) expect(parseDollars(bad)).toBeNull();
+    expect(Object.is(parseDollars("-0.00"), 0)).toBe(true);
+    for (const bad of [".", "", "1.234", "abc", "1e3", "12,34", "1,23", ",50", "(12.34)"]) {
+      expect(parseDollars(bad)).toBeNull();
+    }
   });
   test("centsToInput round-trips through parseDollars", () => {
     for (const c of [0, 5, 50, 1999, 123456, -4450]) expect(parseDollars(centsToInput(c))).toBe(c);

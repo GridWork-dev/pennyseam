@@ -31,10 +31,15 @@ export function lastMonths(end: string, n: number): string[] {
 
 /** Parses a user-typed dollar amount into integer cents (max two decimals). */
 export function parseDollars(input: string): number | null {
-  const m = /^\s*(-)?\$?\s*(\d{0,9})(?:\.(\d{0,2}))?\s*$/.exec(input.replace(/,/g, ""));
-  if (!m || ((m[2] ?? "") === "" && (m[3] ?? "") === "")) return null;
-  const cents = Number(m[2] || "0") * 100 + Number((m[3] ?? "").padEnd(2, "0"));
-  return m[1] ? -cents : cents;
+  const m = /^\s*(-)?\$?\s*(?:(\d{1,3}(?:,\d{3})+|\d{1,9})(?:\.(\d{0,2}))?|\.(\d{1,2}))\s*$/.exec(
+    input,
+  );
+  if (!m) return null;
+  const whole = (m[2] ?? "").replace(/,/g, "");
+  if (whole.length > 9) return null;
+  const frac = m[3] ?? m[4] ?? "";
+  const cents = Number(whole || "0") * 100 + Number(frac.padEnd(2, "0"));
+  return cents === 0 ? 0 : m[1] ? -cents : cents;
 }
 
 export function centsToInput(cents: number): string {
