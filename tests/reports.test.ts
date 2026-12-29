@@ -48,6 +48,26 @@ describe("counting once", () => {
       .get();
     expect(dashboard(db, { scope: "combined", ...RANGE }).spendCents).toBe(raw?.s ?? -1);
   });
+
+  test("monthly series covers ranges longer than 50 years within 2000-2099 without dropping totals", () => {
+    const ctx = freshCtx();
+    const acct = idOf(ctx.db, "accounts", "reedsluice-checking");
+    const lateCtx = { db: ctx.db, now: () => "2065-12-31T12:00:00.000Z" };
+    importStatement(lateCtx, {
+      accountId: acct,
+      sourceName: "span.csv",
+      csv: csv([
+        ["2001-01-15", "EARLY SHOP", "-12.34", "Groceries"],
+        ["2065-12-15", "LATE SHOP", "-56.78", "Groceries"],
+      ]),
+    });
+    const d = dashboard(ctx.db, { scope: "combined", from: "2001-01", to: "2065-12" });
+    expect(d.months.length).toBe(65 * 12);
+    expect(d.spendCents).toBe(1234 + 5678);
+    expect(d.months.reduce((a, m) => a + m.personalSpendCents + m.businessSpendCents, 0)).toBe(
+      d.spendCents,
+    );
+  });
 });
 
 describe("transfers between your own accounts", () => {

@@ -62,7 +62,7 @@ export function monthsInRange(from: string, to: string): string[] {
   const out: string[] = [];
   let cur = monthStart(from);
   const end = monthStart(to);
-  while (cur <= end && out.length < 600) {
+  while (cur <= end && out.length < 1200) {
     out.push(monthOf(cur));
     cur = addMonths(cur, 1);
   }
